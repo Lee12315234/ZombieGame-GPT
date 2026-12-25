@@ -1952,17 +1952,345 @@ function createStairIK(T,paths,pivot,sample){
 }
 
 ;
-// Quinn is decoded on the first round. The offline build
+// One repeatable textile sample, made once at load time. The four channels
+// encode cross threads, wear, hair grain and soft variation respectively.
+function linenTexture(T,weak){
+ const N=weak?128:256,texels=new Uint8Array(N*N*4);
+ let seed=71331;
+ function random(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+ const lines=Float32Array.from({length:N*3},()=>random()-.5);
+ const byte=v=>Math.min(255,Math.max(0,Math.round(v)));
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+  const k=(y*N+x)*4,g=lines[x]+lines[y+N],index=(x+Math.round(2*Math.sin(y/N*Math.PI*2)))&(N-1);
+  texels[k]=byte(127+g*58+67*(random()-.5)+(((x^y)&1)?14:-14));
+  texels[k+2]=byte(127+lines[index+N*2]*178+lines[x]*48+22*(random()-.5));
+  texels[k+3]=byte(127+lines[x>>3]*114+lines[(y>>4)+N]*74)
+ }
+ for(let cluster=0;cluster<12;cluster++){
+  const x=random()*N,y=random()*N;
+  for(let i=0;i<56;i++){
+   const r=(.45+random()**4*2.1)*N/256,a=random()*Math.PI*2,d=(random()**1.8)*N*.086;
+   const u=Math.round(x+d*Math.sin(a)),v=Math.round(y+d*Math.cos(a)),s=Math.ceil(r);
+   for(let h=-s;h<=s;h++)for(let w=-s;w<=s;w++){
+    const k=(((v+h)&(N-1))*N+((u+w)&(N-1)))*4+1;
+    texels[k]=Math.max(texels[k],byte((1-(h*h+w*w)/(r*r))*(95+random()*160)))
+   }
+  }
+ }
+ const map=new T.DataTexture(texels,N,N);
+ map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
+ map.wrapS=map.wrapT=T.RepeatWrapping;map.generateMipmaps=map.needsUpdate=true;
+ return map
+}
+
+// Secondary motion in actor space. One preallocated surface and one extra
+// draw for the skirt, plait and daenggi. The same mesh casts their shadow.
+function createHanbok(T,actor,imprint,uniforms,fabric,palette,weak,paths){
+ const V=T.Vector3,TAU=Math.PI*2,{min,max,cos,sin,pow,sqrt,abs}=Math;
+ const sat=t=>max(0,min(1,t)),mix=(a,b,t)=>a+(b-a)*t;
+ const S=t=>sat(t)**2*(3-2*sat(t));
+ const v=()=>new V();
+ function rig(out,j,x,y,z){
+  const m=palette,k=j*12;
+  return out.set(m[k]*x+m[k+1]*y+m[k+2]*z+m[k+3],
+   m[k+4]*x+m[k+5]*y+m[k+6]*z+m[k+7],m[k+8]*x+m[k+9]*y+m[k+10]*z+m[k+11])
+ }
+ function axis(out,j,col){
+  const a=j*12+col;return out.set(palette[a],palette[a+4],palette[a+8])
+ }
+ const colour=[],uv=[],triangles=[],tangents=[];
+ let count=0;
+ function clothGrid(cols,rows,loop,dye){
+  const start=count,n=cols+(loop?0:1);
+  for(let k=0;k<=rows;k++)for(let i=0;i<n;i++){
+   const id=count++,b=i===n-1&&loop?id-i:id+1,j=k===rows?id:id+n;
+   if(k<rows&&i<cols)triangles.push(id,id+n,b,b,id+n,b+n);
+   tangents.push((i===0?loop?id+n-1:id:id-1)*3,(i===n-1&&!loop?id:b)*3,
+    (k?id-n:id)*3,j*3);
+   uv.push(i/cols,1-k/rows);
+   colour.push(...dye(i/cols,k/rows,i,k))
+  }
+  return {start,n,rows}
+ }
+ const bands=[0,.025,.049,.081,.124,.18,.247,.32,.4,.49,.58,.68,.775,.855,.91,.945,.953,.964,.978,.991,1];
+ const folds=weak?14:18,cols=folds*(weak?5:6);
+ const sines=new Float32Array(cols),cosines=new Float32Array(cols);
+ // Precompute the broken symmetry of the gathers and the shadow at each pleat.
+ const pleats=new Float32Array(cols*bands.length);
+ const chima=clothGrid(cols,bands.length-1,true,(u,v,i,j)=>{
+  const a=u*TAU,t=bands[j],c=cos(a),s=sin(a);
+  sines[i]=s;cosines[i]=c;
+  const f=a*folds+.64*sin(5*a)+.64*cos(a*3)+.64*sin(5*t+3*a)+.46*t+.27*cos(9*a+2*t);
+  const d=(cos(f)-.36*cos(2*f))*(.91+.21*sin(4*a+t*1.2))+.15*sin(8*a+t*3);
+  const r=.014+.020*t;
+  pleats[j*cols+i]=r*(d+.22*sin(a*7-t*4)+.12*cos(a*11+t*6));
+  const light=(.955+.089*d+.041*cos(7*a)-.022*sin(3*a+t*3))*(.75+.25*S(t/.18));
+  const base=j===16?[196,182,161]:j===17||j===19?[246,240,228]:j===20?[170,155,137]:[235,230,219];
+  return [...base.map(x=>min(255,Math.round(x*light))),9]
+ });
+ const braid=[],tails=[];
+ const curls=weak?44:64,sections=weak?6:8;
+ for(let p=0;p<3;p++)braid.push(clothGrid(sections,curls,true,(u,t)=>{
+  const f=.92+.19*sin(3*TAU*u)+p*.058;
+  return [33*f,26*f,28*f,3]
+ }));
+ const tie=clothGrid(18,6,true,(u,t,i,j)=>j===1||j===5?[243,165,61,6]:[204,17,34,4]);
+ const brush=clothGrid(16,9,true,(u,t)=>[33+8*cos(12*TAU*u),25+4*cos(12*TAU*u),27,3]);
+ for(let s=0;s<2;s++)tails.push(clothGrid(6,24,false,(u,t,i,k)=>{
+  if(k===22||k===19&&i===3)return [255,188,73,6];
+  if(i===0||i===6)return [154,10,25,4];
+  const f=.9+.15*sin(t*17+u*3+s)+.08*cos(3*TAU*u);
+  return [212*f,18*f,31*f,4]
+ }));
+ const geo=new T.BufferGeometry(),positions=new Float32Array(count*3),normals=new Float32Array(count*3);
+ const neighbours=new Uint16Array(tangents);
+ const position=new T.BufferAttribute(positions,3).setUsage(T.DynamicDrawUsage);
+ const normal=new T.BufferAttribute(normals,3).setUsage(T.DynamicDrawUsage);
+ geo.setAttribute('position',position);geo.setAttribute('normal',normal);
+ geo.setAttribute('uv',new T.BufferAttribute(new Float32Array(uv),2));
+ geo.setAttribute('dye',new T.BufferAttribute(new Uint8Array(colour),4));
+ geo.setIndex(new T.BufferAttribute(new Uint16Array(triangles),1));
+ const vertexShader=`
+  attribute vec4 dye;
+  uniform vec3 sun;
+  varying vec3 P,N;
+  varying vec2 st;
+  varying vec4 tint;
+  void main(){
+   #ifdef IMPRINT
+    vec3 offset=mat3(modelMatrix)*position;
+    vec2 q=offset.xz-offset.y*sun.xz/sun.y;
+    gl_Position=vec4((q-vec2(.66,-.56))*.55,0.,1.);
+   #else
+    P=(modelMatrix*vec4(position,1.)).xyz;
+    N=mat3(modelMatrix)*normal;
+    st=uv;tint=dye;
+    gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
+   #endif
+  }`;
+ const mat=new T.ShaderMaterial({vertexShader,fragmentShader:fabric,defines:weak?{BASIC:1}:{},
+  uniforms,extensions:{derivatives:true},side:T.DoubleSide});
+ const ink=new T.ShaderMaterial({vertexShader,fragmentShader:'void main(){gl_FragColor=vec4(1.);}',
+  uniforms,defines:{IMPRINT:1},side:T.DoubleSide,depthTest:false,depthWrite:false});
+ const mesh=new T.Mesh(geo,mat),shade=new T.Mesh(geo,ink);
+ mesh.name='Chima · Daenggi';mesh.frustumCulled=shade.frustumCulled=false;
+ actor.add(mesh);imprint.add(shade);
+ function finish(){
+  // Central differences yield continuous normals across every closed seam.
+  const p=positions,n=normals,h=neighbours;
+  for(let i=0,k=0;i<n.length;i+=3,k+=4){
+   const a=h[k],b=h[k+1],c=h[k+2],d=h[k+3];
+   const x=p[b]-p[a],y=p[b+1]-p[a+1],z=p[b+2]-p[a+2];
+   const u=p[c]-p[d],v=p[c+1]-p[d+1],w=p[c+2]-p[d+2];
+   const X=y*w-z*v,Y=z*u-x*w,Z=x*v-y*u;
+   const r=1/sqrt(max(1e-15,X*X+Y*Y+Z*Z));
+   n[i]=X*r;n[i+1]=Y*r;n[i+2]=Z*r
+  }
+  normal.needsUpdate=position.needsUpdate=true
+ }
+ const tmp=v(),right=v(),up=v(),back=v(),origin=v(),A=v(),B=v(),point=v(),dir=v();
+ const hips=[v(),v()],knees=[v(),v()],ankles=[v(),v()];
+ const belt=v(),beltX=v(),beltY=v(),beltZ=v(),hem=v(),drape=v(),top=v(),ankleGap=v(),kneeGap=v(),mid=v();
+ const wave=v(),speed=v(),goal=v(),worldUp=new V(0,1,0);
+ let clock=0,prevYaw=null,prevLift=0;
+ // MOTION
+ const knots=Array.from({length:5},v),end=v(),side=v(),tip=v(),strand=v();
+ const radius=[.022,.028,.027,.026,.026,.028,.022];
+ function track(t){
+  const u=t*4,i=min(3,Math.floor(u)),s=u-i,s2=s*s,s3=s2*s;
+  const a=knots[max(0,i-1)],b=knots[i],c=knots[i+1],d=knots[min(4,i+2)];
+  origin.copy(a).multiplyScalar(-.5*s+s2-.5*s3)
+   .addScaledVector(b,1-2.5*s2+1.5*s3).addScaledVector(c,.5*s+2*s2-1.5*s3)
+   .addScaledVector(d,-.5*s2+.5*s3);
+  dir.copy(a).multiplyScalar(-.5+2*s-1.5*s2)
+   .addScaledVector(b,-5*s+4.5*s2).addScaledVector(c,.5+4*s-4.5*s2)
+   .addScaledVector(d,-s+1.5*s2).normalize();
+  right.copy(side).addScaledVector(dir,-side.dot(dir)).normalize();
+  back.crossVectors(dir,right).normalize()
+ }
+ function ring(grid,k,center,rx,rz,twist){
+  for(let i=0;i<grid.n;i++){
+   const a=TAU*i/grid.n+twist;
+   point.copy(center).addScaledVector(right,rx*sin(a)).addScaledVector(back,rz*cos(a));
+   point.y=max(point.y,.015);point.toArray(positions,3*(grid.start+k*grid.n+i))
+  }
+ }
+ function plait(down){
+  const w=1-down,wind=sin(clock*2.2),move=wave.x*w;
+  // Roots stay inside the hair cap. The lower braid glides along the
+  // shoulder blades, then swings clear of the back as the torso turns.
+  rig(knots[0],7,.009,1.608,.073);
+  rig(knots[1],5,.02,1.536,.12);
+  rig(knots[2],4,.038,1.448,.143);
+  rig(knots[3],4,.042,1.347,.146);
+  rig(knots[4],4,.053,1.236,.134);
+  for(let i=1;i<=4;i++){
+   const q=i*i/16;
+   knots[i].x+=(.078*move+.011*wind*w)*q;
+   knots[i].z+=(.05*max(0,wave.z)+.03*abs(move))*q*w;
+   knots[i].y=max(.027,knots[i].y+.035*q*wave.y*w)
+  }
+  axis(side,4,0).lerp(axis(tmp,7,0),.68).normalize();
+  for(let j=0;j<=curls;j++){
+   const t=j/curls;track(t);
+   for(let s=0;s<3;s++){
+    const angle=t*TAU*3+s*TAU/3;
+    const half=.023-.009*t,r=.018-.006*t;
+    strand.copy(origin).addScaledVector(right,sin(angle)*half).addScaledVector(back,sin(2*angle)*half*.58);
+    ring(braid[s],j,strand,r*1.12,r,angle*.37)
+   }
+  }
+  end.copy(origin);
+  for(let k=0;k<=6;k++){
+   tip.copy(end).addScaledVector(dir,(k-2)*.0065);
+   ring(tie,k,tip,radius[k],radius[k]*.93,0)
+  }
+  for(let k=0;k<=9;k++){
+   const f=k/9,r=(.019+.009*sin(f*4.6))*(1-pow(f,5));
+   tip.copy(end).addScaledVector(dir,.013+.152*f).addScaledVector(back,.065*f*f)
+    .addScaledVector(right,.013*sin(f*3)+.017*move*f);
+   ring(brush,k,tip,r,r*.74,f*.6)
+  }
+  for(let s=0;s<2;s++){
+   const band=tails[s],phase=clock*3.1+s*1.4;
+   for(let j=0;j<=band.rows;j++){
+    const t=j/band.rows,sway=sin(phase-5*t),roll=sin(phase*.8-t*6);
+    const reach=(s?.338:.479),drop=(s?.412:.238);
+    const dx=(-reach+move*.213)*t+.048*t*sway*w;
+    const dy=-(drop-.076*abs(wave.z))*t+(.049*sin(t*7.7+phase)+.022*sin(15*t+phase))*t+.06*t*wave.y*w;
+    const dz=(s?.352:.212)*t+.07*t*roll+.126*t*max(0,wave.z);
+    strand.copy(end).addScaledVector(back,.012);
+    strand.x+=dx;strand.y+=dy*w;strand.z+=dz*w;
+    strand.addScaledVector(dir,-dy*down);
+    for(let i=0;i<band.n;i++){
+     const u=i/(band.n-1)-.5,r=u*(.043+.014*S(t/.19))*(1-.2*t);
+     point.copy(strand);
+     point.x+=r*(.63-.31*move);
+     point.y-=r*(.79+.43*roll);
+     point.z+=r*(sway*.56+.13)+.004*cos(u*6);
+     if(j===band.rows)point.y+=abs(u)*.031;
+     point.y=max(.018,point.y);
+     point.toArray(positions,3*(band.start+j*band.n+i))
+    }
+   }
+  }
+ }
+ function skirt(lift,down){
+  rig(belt,3,0,1.139,-.043).lerp(rig(tmp,4,0,1.139,-.043),.073);
+  axis(beltX,3,0);axis(beltY,3,1);axis(beltZ,3,2);
+  for(let l=0;l<2;l++){
+   const k=l===0?26:20,s=l*2-1;
+   rig(hips[l],k+4,s*.1115,.955,-.026);
+   rig(knees[l],k+5,s*.1307,.498,-.017);
+   rig(ankles[l],k,s*.147,.081,-.0004)
+  }
+  const lying=S((.69-beltY.y)/.60);
+  const flight=paths?.stairs.at(paths.level,actor.position.x,actor.position.z);
+  const sx=sin(actor.rotation.y),cx=cos(actor.rotation.y);
+  const timber=flight?.wood;
+  const bounce=1-lying,air=sat(lift*1.6);
+  up.copy(beltY).lerp(worldUp,bounce).normalize();
+  right.copy(beltX);right.y*=lying;
+  back.crossVectors(right,up).normalize();right.crossVectors(up,back);
+  mid.copy(hips[0]).lerp(hips[1],.5);
+  ankleGap.subVectors(ankles[1],ankles[0]);ankleGap.addScaledVector(up,-up.dot(ankleGap));
+  kneeGap.subVectors(knees[1],knees[0]);kneeGap.addScaledVector(up,-up.dot(kneeGap));
+  const ankleSpan=max(.15,ankleGap.length()),kneeSpan=max(.15,kneeGap.length());
+  const sit=S((.89-belt.y)/.31)*bounce,spread=S((ankleSpan-.53)/.52);
+  const squat=S(((knees[0].y+knees[1].y)*.5-belt.y+.51)/.34)*bounce;
+  const sail=(.013*cos(1.4*clock)+wave.z*.048)*bounce;
+  for(let i=0;i<cols;i++){
+   const x=sines[i],z=cosines[i];
+   dir.copy(right).multiplyScalar(x).addScaledVector(back,z);
+   const a=dir.dot(ankleGap)/ankleSpan,b=dir.dot(kneeGap)/kneeSpan;
+   const qa=.5+.49*a/sqrt(.32+.68*a*a),qb=.5+.49*b/sqrt(.38+.62*b*b);
+   A.copy(ankles[0]).lerp(ankles[1],qa);
+   B.copy(knees[0]).lerp(knees[1],qb);
+   const faces=S((-.94*dir.z+.38)/1.24)*bounce;
+   const tension=faces*squat;
+   top.copy(belt).addScaledVector(beltX,.134*x).addScaledVector(beltZ,.102*z);
+   // The hem follows the shins, with clearance for the raised heel. A
+   // quadratic arc between belt, knees and hem keeps the pleats continuous.
+   hem.copy(A).lerp(B,.25+.18*air).addScaledVector(right,x*(.262+.048*air))
+    .addScaledVector(back,z*(.296+.041*air));
+   hem.x+=.072*wave.x*bounce;
+   hem.z+=sail+.04*bounce+.063*air;
+   // Keep outward support above both the kneecap and the rear of the foot.
+   const extra=max(0,.145-tmp.subVectors(hem,A).dot(dir),.10-tmp.subVectors(hem,B).dot(dir));
+   hem.addScaledVector(dir,extra);
+   const bounceHeel=A.y+.142+.043*spread;
+   const fall=mix(bounceHeel-.153*air*(1.-.5*faces),.085+.035*faces,sit);
+   const breeze=.014*cos(TAU*i/cols*3+clock*2)+.011*sin(5*TAU*i/cols-clock*2.3);
+   hem.y=mix(hem.y,min(belt.y-.15,fall+breeze+.046*abs(wave.z)),bounce);
+   if(flight&&!down){
+    // Reuse the walkable ramp, padded to clear the front corner of a
+    // tread. This prevents the raised side of the skirt entering the stairs.
+    const wx=actor.position.x+cx*hem.x+sx*hem.z;
+    const wz=actor.position.z-sx*hem.x+cx*hem.z;
+    const step=paths.rise(timber?3:1,wx,wz)-actor.position.y+(timber?.178:.155);
+    hem.y=max(hem.y,min(top.y-.075,step));
+   }
+   drape.copy(mid).lerp(B,.86).addScaledVector(right,x*(.294+.065*spread))
+    .addScaledVector(back,z*(.327+.047*squat));
+   drape.y=mix(drape.y,mix(top.y,hem.y,.49)+.034*air,bounce);
+   drape.addScaledVector(dir,.133*tension);
+   const pressure=max(0,B.y+.107-mix(top.y,hem.y,.27));
+   const high=sat(air+sit);
+   for(let j=0;j<bands.length;j++){
+    const t=bands[j],u=t+.23*tension*sin(Math.PI*t);
+    const g=t-.205*tension*sin(Math.PI*t);
+    const q=2*u*(1-u);
+    point.copy(top).multiplyScalar((1-u)*(1-u)).addScaledVector(drape,q).addScaledVector(hem,u*u);
+    point.y=top.y*(1-g)*(1-g)+2*g*(1-g)*drape.y+g*g*hem.y;
+    point.y+=tension*pressure*sin(Math.PI*t)*(.84+.16*high);
+    // Narrow gathers near the sash open towards the hem.
+    const pleat=pleats[j*cols+i]*S(t/.14);
+    point.addScaledVector(dir,pleat);
+    if(timber&&!down){
+     const wz=actor.position.z-sx*point.x+cx*point.z;
+     const dz=max(flight.near+.012,min(flight.far-.012,wz))-wz;
+     point.x-=sx*dz;point.z+=cx*dz
+    }
+    point.y=max(point.y,.035-lift);
+    point.toArray(positions,3*(chima.start+j*cols+i))
+   }
+  }
+ }
+ function reset(){clock=0;prevYaw=null;prevLift=0;wave.set(0,0,0);speed.set(0,0,0)}
+ function update(dt,dx,dz,yaw,lift,down,still){
+  if(prevYaw==null){prevYaw=yaw;prevLift=lift;dx=dz=0}
+  const r=yaw-prevYaw,spin=Math.atan2(sin(r),cos(r))/dt;
+  const x=(cos(yaw)*dx-sin(yaw)*dz)/dt,z=(sin(yaw)*dx+cos(yaw)*dz)/dt;
+  goal.set(-x*.18-spin*.095,(prevLift-lift)/dt*.18,-z*.17).clampScalar(-1,1);
+  prevYaw=yaw;prevLift=lift;
+  if(still){wave.set(0,0,0);speed.set(0,0,0)}
+  else{
+   clock+=dt;
+   const steps=Math.ceil(dt/.017),d=dt/steps;
+   for(let j=0;j<steps;j++){
+    speed.addScaledVector(tmp.subVectors(goal,wave),117*d).multiplyScalar(1/(1+d*14));
+    wave.addScaledVector(speed,d).clampScalar(-1.12,1.12)
+   }
+  }
+  skirt(lift,down);plait(down);finish()
+ }
+ return {reset,update,dispose(){
+  actor.remove(mesh);imprint.remove(shade);geo.dispose();mat.dispose();ink.dispose()
+ }}
+}
+
+;
+// The hanbok heroine uses the original 32-joint motion rig, decoded on the first round. The offline build
 // embeds the same function and compressed data, so file:// needs no imports.
 globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
  const {renderer,world,ground,groundMat,tiles,architecture,uniforms,common,surface,compact,weak,paths,motion}=scene;
  const T=THREE;
- function check(ok){if(!ok)throw Error('Invalid Quinn data')}
+ function check(ok){if(!ok)throw Error('Invalid hero data')}
  const size=buffer.byteLength;
  check(size>=76);
  const header=new Uint32Array(buffer,0,19),[magic,n,count,bones]=header;
- const clips=header.slice(4,16),[clothSize,detailSize,pavingSize]=header.slice(16);
- check(magic===0x3230514c&&n>0&&n<=65535&&count>0&&count<400000&&count%3===0&&bones===32);
+ const clips=header.slice(4,16),[faceSize,handCount,pavingSize]=header.slice(16);
+ check(magic===0x33424853&&n>0&&n<=65535&&count>0&&count<400000&&count%3===0&&bones===32);
  check(clips.every(k=>k>0&&k<260));
  let offset=76;
  function take(type,length){
@@ -1977,43 +2305,48 @@ globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
  geometry.setAttribute('normal',attr(Int8Array,3,true));
  geometry.setAttribute('joint',attr(Uint8Array,4));
  geometry.setAttribute('weight',attr(Uint8Array,4,true));
- const index=take(Uint16Array,count);
- for(const k of index)check(k<n);
+ geometry.setAttribute('dye',attr(Uint8Array,4));
+ const index=take(Uint16Array,count).slice();
+ for(let i=0;i<count;i++){
+  if(i)index[i]+=index[i-1];
+  check(index[i]<n)
+ }
  for(const j of geometry.attributes.joint.array)check(j<bones);
  geometry.setIndex(new T.BufferAttribute(index,1));
  const pivot=take(Int16Array,bones*3);
  const frames=Array.from(clips).map(k=>take(Int16Array,k*bones*7));
- const colour=take(Uint8Array,clothSize),detail=take(Uint8Array,detailSize);
+ check(faceSize>0&&handCount>0&&handCount<n);
+ geometry.userData.handIds=take(Uint16Array,handCount);
+ const colour=take(Uint8Array,faceSize);
  check(pavingSize===97*97);
  const paving=take(Uint8Array,pavingSize);
  check(offset===size);
- // The two materials share one draw. Keep compressed coordinates on the GPU.
+ // The tailored body, shoes, leather and face share one shader.
  async function decode(bytes){
   const url=URL.createObjectURL(new Blob([bytes],{type:'image/webp'}));
   try{
    const im=new Image();
-   im.src=url;await im.decode();check(im.width===1024&&im.height===512);
+   im.src=url;await im.decode();check(im.width===512&&im.height===512);
    return im
   }finally{URL.revokeObjectURL(url)}
  }
- const maps=await Promise.all([decode(colour),weak?null:decode(detail)]);
+ const face=await decode(colour);
  if(signal.aborted)throw new DOMException('Cancelled','AbortError');
- const textures=maps.map(image=>{
-  if(!image)return null;
-  const map=new T.Texture(image);
-  map.needsUpdate=true;return map
- });
+ const portrait=new T.Texture(face);portrait.needsUpdate=true;
+ const weave=linenTexture(T,weak);
+ const textures=[portrait,weave];
  const palette=new Float32Array(12*bones);
  const shadeSize=compact?128:256;
  const stamp=new T.WebGLRenderTarget(shadeSize,shadeSize,{depthBuffer:false,stencilBuffer:false,generateMipmaps:false});
  const values={jumpLight:{value:1},
-  ...uniforms,skinRows:{value:palette},suit:{value:textures[0]},relief:{value:textures[1]},
+  ...uniforms,skinRows:{value:palette},portrait:{value:portrait},weave:{value:weave},
   fade:{value:1},footprint:{value:stamp.texture},center:{value:new T.Vector2()}
  };
  // Three rows per joint, 96 vec4 uniforms. No floating-point texture
  // extensions, CPU vertex transforms or per-frame array allocation.
  const skin=`
- attribute vec4 joint,weight;
+ attribute vec4 joint,weight,dye;
+ varying vec4 tint;
  uniform vec4 skinRows[96];
  uniform vec3 sun;
  varying vec3 P,N;
@@ -2032,54 +2365,81 @@ globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
   #else
    P=(modelMatrix*vec4(local,1.)).xyz;
    N=mat3(modelMatrix)*vec3(dot(a.xyz,normal),dot(b.xyz,normal),dot(c.xyz,normal));
-   st=uv;
+   st=uv;tint=dye;
    gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);
   #endif
  }`;
- const coating=new T.ShaderMaterial({
-  defines:weak?{}:{RELIEF:1},uniforms:values,extensions:{derivatives:true},vertexShader:skin,
-  fragmentShader:common+`
-  varying vec3 P,N;
-  varying vec2 st;
-  uniform sampler2D suit,relief;
-  uniform float fade;
-  void main(){
-   vec3 n=normalize(N),albedo=texture2D(suit,st).rgb;
-   float metal=smoothstep(.22,.71,albedo.r)*.72;
-   #ifdef RELIEF
-    vec3 m=texture2D(relief,st).rgb;
-    vec3 dx=dFdx(P),dy=dFdy(P);
-    vec2 u=dFdx(st),v=dFdy(st);
-    vec3 r=cross(dy,n),s=cross(n,dx);
-    vec3 t=r*u.x+s*v.x,b=r*u.y+s*v.y;
-    float scale=inversesqrt(max(1e-13,max(dot(t,t),dot(b,b))));
-    n=normalize(n+((m.x-.5)*t+(m.y-.5)*b)*scale*1.65);
-    metal=m.b;
+ const fabric=common+`
+ varying vec3 P,N;
+ varying vec2 st;
+ varying vec4 tint;
+ uniform sampler2D portrait,weave;
+ uniform float fade;
+ void main(){
+  if(fade<1.&&fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00583))))>fade)discard;
+  vec3 n=normalize(N),eye=normalize(cameraPosition-P);
+  vec3 base=tint.rgb*(1./255.);
+  float kind=tint.a;
+  float rim=pow(1.-clamp(abs(dot(eye,n)),0.,1.),3.);
+  float lit=sunlight(P,n);
+  float h=clamp(dot(n,normalize(eye+sun)),0.,1.);
+  vec3 color;
+  if(kind<1.5||kind>7.5){
+   // Neutral ivory linen. Irregular weft and flecks at the cuff and hem
+   // share a small repeating, mip-mapped texture with the hair and ribbon.
+   float sleeve=step(7.5,kind)-step(8.5,kind),skirt=step(8.5,kind);
+   vec2 tc=st*vec2(2.+2.*skirt,1.25+skirt);
+   vec4 grain=texture2D(weave,tc);
+   float edge=sleeve*smoothstep(.46,.84,st.y)+skirt*(1.-smoothstep(.04,.37,st.y));
+   float fiber=grain.r-.5;
+   #ifndef BASIC
+    vec4 broad=texture2D(weave,tc*.52+vec2(.17,.6));
+    fiber+=.36*(broad.r-.5)+.19*(broad.a-.5);
+    edge+=.45*broad.g;
    #endif
-   vec3 eye=normalize(cameraPosition-P);
-   float facing=max(dot(eye,n),0.);
-   float rim=pow(1.-clamp(facing,0.,1.),3.);
-   float lit=sunlight(P,n);
-   float glint=max(0.,dot(n,normalize(eye+sun)));
-   vec3 reflection=reflect(-eye,n);
-   float sky=smoothstep(-.34,.53,reflection.y);
-   vec3 light=paint(albedo*.88,P,n,.83,lit);
-   vec3 sheen=mix(vec3(.74,.58,.42),vec3(.83,.94,1.09),sky);
-   light*=mix(vec3(1.),sheen*(.86+.35*sky),metal);
-   light+=vec3(1.,.82,.58)*lit*(.14+.77*metal)*(pow(glint,51.)+.21*pow(glint,8.));
-   light+=rim*mix(vec3(.21,.25,.28),vec3(.52,.41,.31),lit)*(.52+metal*.64);
-   if(fade<1.&&fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00583))))>fade)discard;
-   gl_FragColor=vec4(light,1.);
-  }`
+   base*=.993+.226*fiber;
+   base*=vec3(1.)-vec3(.46,.61,.69)*grain.g*edge;
+   color=paint(base,P,n,.44,lit)*.89;
+   color+=vec3(.064,.062,.055)*rim+.025*lit*pow(h,10.);
+  }else if(kind<2.5||kind>6.5){
+   vec3 skin=base;
+   if(kind<2.5){
+    vec3 cheeks=vec3(.736,.548,.453)*base.g;
+    skin=mix(cheeks,texture2D(portrait,st).rgb,base.r);
+   }
+   color=paint(skin,P,n,.76,lit)*.94;
+   color+=vec3(.073,.037,.023)*rim+.032*lit*pow(h,19.);
+  }else if(kind<3.5){
+   // Reflected sky along individual locks of dark hair.
+   vec4 hair=texture2D(weave,vec2(st.x*2.+.061*sin(st.y*3.),st.y*.1));
+   float fibers=.47+1.04*hair.b;
+   color=paint(base*vec3(.61,.68,.81),P,n,.38,lit)*fibers;
+   color+=vec3(.16,.145,.13)*lit*(pow(h,23.)+.23*pow(h,6.))*fibers;
+   color+=vec3(.12,.145,.18)*rim*min(fibers,1.);
+  }else if(kind<4.5){
+   vec4 silk=texture2D(weave,st*vec2(.28,1.6));
+   color=paint(base*vec3(.79,.72,.75),P,n,.63,lit)*(.80+.38*silk.r)+vec3(.14,.042,.024)*rim;
+   color+=vec3(.13,.075,.068)*lit*pow(h,21.);
+  }else{
+   float metal=step(5.5,kind);
+   color=paint(base,P,n,.54,lit)*(.84+.23*texture2D(weave,st*.72).r);
+   color+=vec3(.47,.38,.24)*(lit*pow(h,26.)+.09*rim)*(.31+metal);
+  }
+  gl_FragColor=vec4(color,1.);
+ }`;
+ const coating=new T.ShaderMaterial({
+  defines:weak?{BASIC:1}:{},uniforms:values,side:T.DoubleSide,extensions:{derivatives:true},
+  vertexShader:skin,fragmentShader:fabric
  });
  const actor=new T.Mesh(geometry,coating);
- actor.name='Quinn';actor.frustumCulled=false;actor.visible=false;world.add(actor);
+ actor.name='Hanbok';actor.frustumCulled=false;actor.visible=false;world.add(actor);
  // Project just the avatar into a small mask. The static architecture light
  // map is never regenerated for footsteps. The floor samples both shadows.
  const shadowMat=new T.ShaderMaterial({uniforms:values,defines:{IMPRINT:1},side:T.DoubleSide,
   depthTest:false,depthWrite:false,vertexShader:skin,fragmentShader:'void main(){gl_FragColor=vec4(1.);}'});
  const shadowMesh=new T.Mesh(geometry,shadowMat),shadowScene=new T.Scene(),flat=new T.Camera();
  shadowMesh.frustumCulled=false;shadowScene.add(shadowMesh);
+ const cloth=createHanbok(T,actor,shadowMesh,values,fabric,palette,weak,paths);
  const receiving=new T.ShaderMaterial({uniforms:values,defines:{QUINN:1},side:T.DoubleSide,
   extensions:{derivatives:true},vertexShader:groundMat.vertexShader,fragmentShader:groundMat.fragmentShader});
  const pathMat=new T.ShaderMaterial({uniforms:values,defines:{QUINN:1},side:T.DoubleSide,
@@ -2353,6 +2713,7 @@ globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
  function enter(p,still){
   prevX=p.x;prevZ=p.z;
   facing=desired=p.yaw;previous=0;rifle?.resetMotion();
+  cloth.reset();
   stride=idleTime=gait=swing=sneak=0;arm=still?8:0;feet.reset();
   stampDirty=true;refresh()
  }
@@ -2402,6 +2763,7 @@ globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
   values.jumpLight.value=1/(1+motion.lift*4);
   if(actor.visible||rifle){
    deform(p,dt,dist);
+   cloth.update(dt,dx,dz,actor.rotation.y,motion.lift,response?.down||0,still);
    // The silhouette barely changes while orbiting an idle character.
    // Weak phones can reuse it for a frame or two during a fast run.
    const active=motion.active||swing>0||dist>.00015||Math.abs(delta)>.0001||feet.settling||rifle?.busy;
@@ -2412,7 +2774,7 @@ globalThis.createQuinn=async function createQuinn(buffer,signal,scene){
   return camera
  }
  function dispose(){
-  leave();world.remove(actor);shadowScene.clear();
+  leave();cloth.dispose();world.remove(actor);shadowScene.clear();
   for(const resource of [geometry,...textures,coating,receiving,pathMat,shadowMat,stamp])resource?.dispose()
  }
  return {enter,leave,update,dispose,actor,refresh,pavingHeight,invalidate(){stampDirty=true},
@@ -2438,23 +2800,31 @@ async function riflePose(buffer,signal,{quinn,common,uniforms},state){
  const [magic,base,patch,n,count,mag,size]=header,lengths=header.slice(7,10);
  const samples=header[10],directions=header[11];
  const {position,normal}=actor.geometry.attributes;
- check(magic===0x3330524c&&base===position.count&&patch<=base&&patch>0&&n>0&&n<65536);
+ const handIds=actor.geometry.userData.handIds;
+ check(magic===0x3330524c&&base<=65535&&patch<=base&&patch>0&&n>0&&n<65536);
+ // The hand patch addresses the source rig. Only the fitted hands are
+ // carried over to the new skin, and their packed IDs are contiguous.
+ const lookup=new Int32Array(base).fill(-1);
+ handIds.forEach((id,dst)=>{check(id<base&&lookup[id]===-1);lookup[id]=dst});
+ const gripTarget=new Int32Array(patch);
  check(samples===39&&directions===31);
  check(count%3===0&&mag%3===0&&mag>0&&mag<count&&count<150000&&lengths.every(v=>v>=2&&v<256));
  const ids=take(Uint16Array,patch),grip=take(Int16Array,patch*3),bent=take(Int8Array,patch*3);
  const rest=new Int16Array(patch*3),smooth=new Int8Array(patch*3);
  for(let i=0;i<patch;i++){
   check(ids[i]<base&&(i===0||ids[i-1]<ids[i]));
+  const dst=gripTarget[i]=lookup[ids[i]];check(dst>=0);
   for(let k=0;k<3;k++){
-   rest[i*3+k]=position.array[ids[i]*3+k];smooth[i*3+k]=normal.array[ids[i]*3+k]
+   rest[i*3+k]=position.array[dst*3+k];smooth[i*3+k]=normal.array[dst*3+k]
   }
  }
  function hands(left,right=left){
   for(let i=0;i<patch;i++){
+   const dst=gripTarget[i];
    const bentFingers=rest[i*3]>0?right:left;
    const p=bentFingers?grip:rest,s=bentFingers?bent:smooth;
    for(let k=0;k<3;k++){
-    position.array[ids[i]*3+k]=p[i*3+k];normal.array[ids[i]*3+k]=s[i*3+k]
+    position.array[dst*3+k]=p[i*3+k];normal.array[dst*3+k]=s[i*3+k]
    }
   }
   position.needsUpdate=normal.needsUpdate=true
