@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#100c0b">
+<meta name="description" content="숭례문을 무대로 한 3인칭 좀비 생존 게임. 세 차례의 습격에서 살아남으세요.">
+<title>숭례문 · 좀비 생존전</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle fill='%23de3425' cx='16' cy='16' r='16'/%3E%3Cpath fill='%23100d0b' d='M3 10q13 2 13-6 0 8 13 6l-4 4H7zm-1 6q14 2 14-5 0 7 14 5l-4 4H6zm4 5h20v7h-7v-2a3 3 0 0 0-6 0v2H6z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./game.css?v=c14be3613077">
+</head>
+<body>
+<svg id="symbols" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true">
+ <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+ <symbol id="shrink" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5M9 20v-5H4"/></symbol>
+ <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z M16 9q3 3 0 6m3-9q6 6 0 12"/></symbol>
+ <symbol id="quiet" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z M16 10l5 5m-5 0 5-5"/></symbol>
+ <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></symbol>
+ <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+
+ <symbol id="controller" viewBox="0 0 28 24">
+  <path d="M9 5.5c-4.2-.7-5.6 2.6-6.7 8.8C1 21 4.4 21.8 8.5 17l1.1-1.2h8.8l1.1 1.2C23.6 21.8 27 21 25.7 14.3 24.6 8.1 23.2 4.8 19 5.5a37 37 0 0 1-10 0Z"/>
+  <path d="M6.5 10.8H11m-2.3-2.2V13"/><g stroke="none" fill="currentColor"><circle cx="18" cy="12" r="1.2"/><circle cx="21" cy="9.3" r="1.2"/></g>
+ </symbol>
+ <symbol id="trophy" viewBox="0 0 26 26">
+  <path d="M6.5 3.5h13v4c0 5.5-2.7 9-6.5 9s-6.5-3.5-6.5-9Zm0 2h-4c0 4.4 1.8 7.1 5.8 7.2m11.2-7.2h4c0 4.4-1.8 7.1-5.8 7.2M13 17v3m-5 3h10l-1.5-2.5h-7Z"/>
+ </symbol>
+</svg>
+<main id="field" hidden>
+ <canvas tabindex="-1" id="room" aria-label="숭례문 좀비 생존전"></canvas>
+  <div id="actions" role="group" aria-label="숭례문 동작">
+  <button id="jump" title="점프 (스페이스바)" aria-keyshortcuts="Space" aria-label="점프">
+   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 4-4 4 4M7 4v11M4 20h16"/><circle cx="16" cy="5" r="1.9"/><path d="m11 8 4 2 5-3m-5 3-1 4 5 2 1-3m-6 1-3 3-2-1"/></svg>
+   <span>점프</span><kbd>Space</kbd>
+  </button>
+  <button id="crouch" title="앉기 / 일어서기 (C)" aria-keyshortcuts="C" aria-pressed="false" aria-label="앉기">
+   <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="14" cy="5" r="2.1"/><path d="M20 11h-4l-4-3-6 6 8 1 2 5h3M6 14l3 4-4 2H3"/></svg>
+   <span>앉기</span><kbd>C</kbd>
+  </button>
+ </div>
+ <div id="joystick" aria-hidden="true"><i></i></div>
+
+</main>
+<section id="home" aria-labelledby="gameTitle">
+ <picture aria-hidden="true">
+  <source media="(max-aspect-ratio: 9/10)" srcset="./assets/gate-mobile.webp?v=61b592c353c7">
+  <img fetchpriority="high" src="./assets/gate.webp?v=4c5472e1d093" alt="" draggable="false">
+ </picture>
+ <div class="shade"></div><div id="sparks" aria-hidden="true"></div>
+ <header id="toolbar">
+  <div class="best"><svg aria-hidden="true"><use href="#trophy"/></svg><span>최고 기록</span><i></i><strong id="record">0</strong><small>점</small></div>
+  <div class="tools">
+   <button id="soundToggle" class="icon" title="효과음 켜기" aria-label="효과음 켜기" aria-pressed="false"><svg aria-hidden="true"><use href="#quiet"/></svg></button>
+   <button id="screen" class="icon" hidden title="전체 화면" aria-label="전체 화면"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+  </div>
+ </header>
+ <div class="menu">
+  <h1 id="gameTitle"><img src="./assets/title.webp?v=cbce1de5f5be" alt="숭례문" draggable="false" fetchpriority="high"><span><i></i>좀비 생존전<i></i></span></h1>
+  <div class="commands">
+   <button id="start" class="primary">
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2.5 17 10 4 17.5Z" fill="currentColor" stroke="none"/></svg><span>게임 시작</span>
+   </button>
+   <button id="guide" aria-haspopup="dialog"><svg viewBox="0 0 28 24" aria-hidden="true"><use href="#controller"/></svg>조작법</button>
+  </div>
+  <div id="loading" hidden role="status" aria-live="polite">
+   <div><span id="step">전투 준비 중</span><b id="percent"></b></div>
+   <progress id="bar" max="100" value="0" aria-label="게임 준비 진행률"></progress>
+  </div>
+ </div>
+ <footer>
+  <svg viewBox="0 0 50 35" aria-hidden="true">
+   <path d="M5 7Q16 8 21 3H29Q34 8 45 7l-5 4H10ZM4 16Q14 17 18 14h14q4 3 14 2l-5 4H9Z" fill="currentColor" stroke="none"/>
+   <path d="M14 11v4m22-4v4m-17-4v4m12-4v4M12 20v4m26-4v4M17 20v4m16-4v4M8 33l2-8h30l2 8H29v-2a4 4 0 0 0-8 0v2ZM4 33h4m34 0h4"/>
+  </svg>
+  <span lang="en">SUNGNYEMUN</span><i></i><span lang="en">ZOMBIE SURVIVAL</span>
+ </footer>
+</section>
+<dialog id="manual" aria-labelledby="guideTitle">
+ <div class="sheet">
+  <button class="icon close" aria-label="조작법 닫기"><svg><use href="#close"/></svg></button>
+  <h2 id="guideTitle">조작법</h2>
+  <p>숭례문에서 세 차례의 습격을 막아내세요.</p>
+  <div class="tabs" role="group" aria-label="조작 기기">
+   <button data-device="pc" aria-pressed="true">키보드와 마우스</button>
+   <button data-device="touch" aria-pressed="false">터치</button>
+  </div>
+  <dl id="pc">
+   <div><dt>이동 · 달리기</dt><dd><kbd>W A S D</kbd> <kbd>Shift</kbd></dd></div>
+   <div><dt>시점 이동</dt><dd>마우스 이동 · 방향키</dd></div>
+   <div><dt>사격 · 조준</dt><dd>좌클릭 · 우클릭 <small>또는 F · Q</small></dd></div>
+   <div><dt>재장전</dt><dd><kbd>R</kbd></dd></div>
+   <div><dt>점프 · 앉기</dt><dd><kbd>Space</kbd> <kbd>C</kbd></dd></div>
+   <div><dt>일시 정지</dt><dd><kbd>P</kbd> <kbd>Esc</kbd></dd></div>
+   <div class="escape"><dt>붙잡히면</dt><dd>스페이스바 3번</dd></div>
+  </dl>
+  <dl id="touch" hidden>
+   <div><dt>이동 · 달리기</dt><dd>왼쪽 스틱을 멀리 밀면 달리기</dd></div>
+   <div><dt>시점 이동</dt><dd>빈 화면을 한 손가락으로 밀기</dd></div>
+   <div><dt>카메라 거리</dt><dd>두 손가락을 벌리거나 모으기</dd></div>
+   <div><dt>사격</dt><dd>사격 버튼을 누른 채 끌기</dd></div>
+   <div><dt>조준 · 재장전</dt><dd>오른쪽 동작 버튼</dd></div>
+   <div><dt>일시 정지</dt><dd>왼쪽 위 일시 정지 버튼</dd></div>
+   <div class="escape"><dt>붙잡히면</dt><dd>탈출 버튼 3번</dd></div>
+  </dl>
+  <button id="gotIt" class="primary">확인</button>
+ </div>
+</dialog>
+<dialog id="failure" aria-labelledby="failTitle">
+ <div class="sheet">
+  <h2 id="failTitle">게임을 시작할 수 없습니다</h2>
+  <p id="reason"></p><button class="primary" id="retry">다시 불러오기</button>
+ </div>
+</dialog>
+<noscript>게임을 실행하려면 브라우저의 자바스크립트를 켜 주세요.</noscript>
+<script type="application/json" id="world">{"body":"./assets/architecture.bin?v=de437d2bc562","atlas":"./assets/colours.webp?v=e5a2a613bcbf","sky":"./assets/sky.webp?v=141d0101b914","foliage":"./assets/branches.webp?v=1c3636928c3f","interior":"./assets/interior.bin?v=a1729a4df53a","infected":"./assets/survival.bin?v=0c3ce2913aed","avatar":"./assets/quinn.bin?v=ed5b9219ff02","rifle":"./assets/rifle.bin?v=17b03afb78e5","coords":[[0,0,1,1],[0.7132568359375,0.093505859375,0.074951171875,0.19775390625],[0.6370849609375,0.799072265625,0.037109375,0.19775390625],[0.7847900390625,0.546142578125,0.183349609375,0.1103515625],[0.7056884765625,0.020263671875,0.183349609375,0.06689453125],[0.7681884765625,0.333251953125,0.098876953125,0.02490234375],[0.7681884765625,0.364501953125,0.098876953125,0.0322265625],[0.0015869140625,0.003662109375,0.098876953125,0.013671875],[0.7681884765625,0.308349609375,0.098876953125,0.0185546875],[0.7847900390625,0.662841796875,0.183349609375,0.12158203125],[0.9713134765625,0.586669921875,0.018310546875,0.19775390625],[0.5264892578125,0.196044921875,0.094970703125,0.19775390625],[0.7847900390625,0.442626953125,0.183349609375,0.09716796875],[0.5191650390625,0.012451171875,0.183349609375,0.07470703125],[0.6370849609375,0.694091796875,0.029052734375,0.0986328125],[0.7847900390625,0.790771484375,0.206298828125,0.2060546875],[0.2554931640625,0.613037109375,0.37841796875,0.3837890625],[0.3575439453125,0.295166015625,0.029052734375,0.0986328125],[0.9466552734375,0.238525390625,0.049072265625,0.19775390625],[0.8922119140625,0.166259765625,0.098876953125,0.06591796875],[0.5191650390625,0.093994140625,0.098876953125,0.095703125],[0.7913818359375,0.097900390625,0.098876953125,0.06201171875],[0.8934326171875,0.102783203125,0.098876953125,0.05712890625],[0.6246337890625,0.093505859375,0.08544921875,0.19775390625],[0.2554931640625,0.202880859375,0.098876953125,0.19091796875],[0.4244384765625,0.196044921875,0.098876953125,0.19775390625],[0.6783447265625,0.297607421875,0.086669921875,0.19775390625],[0.8922119140625,0.006591796875,0.098876953125,0.02783203125],[0.7681884765625,0.403076171875,0.098876953125,0.033203125],[0.8922119140625,0.238525390625,0.05126953125,0.19775390625],[0.2554931640625,0.400146484375,0.419677734375,0.20654296875],[0.0015869140625,0.023681640625,0.419677734375,0.1689453125],[0.4244384765625,0.006591796875,0.091552734375,0.18310546875],[0.0015869140625,0.198974609375,0.250732421875,0.7978515625],[0.6783447265625,0.501708984375,0.103271484375,0.4951171875],[0.8934326171875,0.040771484375,0.098876953125,0.0556640625]]}</script>
+<script src="./start.js?v=2e0cb193da3d"></script>
+</body>
+</html>
