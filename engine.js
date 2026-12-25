@@ -3782,16 +3782,82 @@ function infectedModels(buffer,scene,group,count){
  const {n,i,parents,clips}=h,bones=parents.length,stride=3+4*bones;
  if(h.version!==2||bones!==22||n>65535||i%3||!h.human||h.grip?.length!==7||!h.grip.every(Number.isFinite))throw Error('Unknown survival mesh');
  const geo=new T.BufferGeometry(),offset=2+size,meta=offset+6*n;
- const positions=new Int16Array(buffer,offset,3*n),attrs=new Int8Array(buffer,meta,6*n);
- const normal=new Int8Array(n*3),joints=new Uint8Array(n*3);
+ // Fit a single heukrip to the existing mannequin's head in bind space.
+ // Keep the hat in the shared indexed mesh. For rigid vertices the two
+ // joint IDs are identical, so the unused blend byte can identify the finish.
+ const hat=[],directions=[],finish=[],faces=[],segments=scene.weak?22:32;
+ // Tip the front edge up about eight degrees to keep the visor in view.
+ const rake=-.14,cy=Math.cos(rake),sy=Math.sin(rake);
+ function vertex(x,y,z,nx,ny,nz,part){
+  const id=n+finish.length,k=127/Math.hypot(nx,ny,nz);
+  if(part<4){
+   const Y=y-1.778,Z=z+.018;
+   y=1.778+cy*Y-sy*Z;z=-.018+sy*Y+cy*Z;
+   const old=ny;ny=cy*ny-sy*nz;nz=sy*old+cy*nz
+  }
+  hat.push(Math.round(x*4096),Math.round(y*4096),Math.round(z*4096));
+  directions.push(Math.round(k*nx),Math.round(k*ny),Math.round(k*nz));
+  finish.push(part);return id
+ }
+ function link(start,num){
+  for(let j=0;j<num;j++){
+   const a=start+j,b=start+(j+1)%num;
+   faces.push(a,b,a+num,a+num,b,b+num)
+  }
+ }
+ // Bottom to top, then inwards. Separate normals at the bound edge,
+ // the crown band and the crown lid keep a crisp silhouette from both sides.
+ function lathe(part,profile){
+  const start=n+finish.length;
+  for(let r=0;r<profile.length;r++){
+   const [radius,y,radial,vertical]=profile[r];
+   for(let j=0;j<segments;j++){
+    const a=j*Math.PI*2/segments,x=Math.sin(a),z=Math.cos(a);
+    vertex(radius*x,y,radius*z-.018,radial*x,vertical,radial*z,part)
+   }
+   if(r)link(start+(r-1)*segments,segments)
+  }
+ }
+ // Broad thin brim with a very slight rise at the outer binding.
+ lathe(1,[[.055,1.778,-.1,-1],[.225,1.76,-.04,-1],[.267,1.762,.04,-1]]);
+ lathe(2,[[.267,1.762,1,-.45],[.267,1.768,1,.45]]);
+ lathe(1,[[.267,1.768,-.04,1],[.225,1.766,.03,1],[.106,1.781,.13,1]]);
+ lathe(2,[[.106,1.781,1,.16],[.103,1.801,1,.12]]);
+ lathe(3,[[.103,1.801,1,.14],[.084,1.935,1,.14]]);
+ lathe(2,[[.084,1.935,1,0],[.083,1.941,.82,.57]]);
+ lathe(3,[[.083,1.941,.12,1],[0,1.941,0,1]]);
+ // Narrow black gat-kkeun, curving under the jaw clear of the visor.
+ for(const side of [-1,1]){
+  const path=[[.107,1.782,.009],[.102,1.72,.026],[.093,1.665,.042],[.077,1.615,.056],[.049,1.577,.058],[.024,1.559,.053],[0,1.552,.049]];
+  const sections=scene.weak?4:6;
+  for(let k=0;k<path.length;k++){
+   const [x,y,z]=path[k],a=path[Math.max(0,k-1)],b=path[Math.min(path.length-1,k+1)];
+   const angle=Math.atan2(-side*(b[0]-a[0]),b[1]-a[1]);
+   for(let j=0;j<sections;j++){
+    const t=j*Math.PI*2/sections,nx=Math.cos(angle)*Math.sin(t),ny=Math.sin(angle)*Math.sin(t),nz=Math.cos(t);
+    vertex(side*x+.0034*nx,y+.0034*ny,z+.0034*nz,nx,ny,nz,4)
+   }
+   if(k)link(n+finish.length-2*sections,sections)
+  }
+ }
+ const total=n+finish.length;
+ if(total>65535)throw Error('Survival mesh index overflow');
+ const positions=new Int16Array(total*3),normal=new Int8Array(total*3),joints=new Uint8Array(total*3);
+ positions.set(new Int16Array(buffer,offset,3*n));positions.set(hat,n*3);
+ normal.set(directions,n*3);
+ for(let j=0;j<finish.length;j++)joints.set([5,5,finish[j]],(n+j)*3);
+ const attrs=new Int8Array(buffer,meta,6*n);
+ const indices=new Uint16Array(i+faces.length);
+ indices.set(new Uint16Array(buffer,meta+6*n,i));indices.set(faces,i);
  for(let k=0;k<n;k++)for(let j=0;j<3;j++){
   normal[k*3+j]=attrs[6*k+j];joints[k*3+j]=attrs[6*k+j+3]
  }
  geo.setAttribute('position',new T.BufferAttribute(positions,3));
  geo.setAttribute('normal',new T.BufferAttribute(normal,3,true));
  geo.setAttribute('joints',new T.BufferAttribute(joints,3));
- geo.setIndex(new T.BufferAttribute(new Uint16Array(buffer,meta+6*n,i),1));
- geo.boundingSphere=new T.Sphere(V().set(0,.9,0),1.84);
+ geo.setIndex(new T.BufferAttribute(indices,1));
+ // Include the far rim even during the extended paired fall.
+ geo.boundingSphere=new T.Sphere(V().set(0,.9,0),2.06);
  const packed=new Int16Array(buffer,meta+6*n+2*i);
  let pos=0;
  for(const c of Object.values(clips)){c.push(pos);pos+=stride*c[0]}
@@ -3812,15 +3878,32 @@ function infectedModels(buffer,scene,group,count){
  const vertexShader=`
   attribute vec3 joints;
   uniform mat4 palette[22];
+  uniform vec2 hatTurn;
   varying vec3 point,n,rest;
   varying float tag;
   void main(){
    rest=position/4096.;
-   tag=joints.x;
-   float w=joints.z/255.;
+   tag=joints.x==5.&&joints.y==5.?joints.z:0.;
+   float w=tag>.5?0.:joints.z/255.;
    mat4 skin=palette[int(joints.x)]*(1.-w)+palette[int(joints.y)]*w;
-   point=(modelMatrix*skin*vec4(rest,1.)).xyz;
-   n=mat3(modelMatrix)*mat3(skin)*normal;
+   vec3 v=rest,d=normal;
+   if(tag>.5){
+    // Lift the brim clear of the other character on the close bite.
+    // The bottom of the chin tie stays fitted to the jaw.
+    float f=tag>3.5?smoothstep(1.63,1.78,v.y):1.;
+    mat2 turn=mat2(hatTurn.x,-hatTurn.y,hatTurn.y,hatTurn.x);
+    vec2 anchor=vec2(1.712,-.018);
+    v.yz=mix(v.yz,anchor+turn*(v.yz-anchor),f);
+    d.yz=mix(d.yz,turn*d.yz,f);
+   }
+   vec3 posed=(skin*vec4(v,1.)).xyz;
+   // Fold just the contacting edge against the floor on falls and crawls.
+   if(tag>.5){
+    float h=posed.y-.014;
+    posed.y=.014+.5*(h+sqrt(h*h+.00024));
+   }
+   point=(modelMatrix*vec4(posed,1.)).xyz;
+   n=mat3(modelMatrix)*mat3(skin)*d;
    gl_Position=projectionMatrix*viewMatrix*vec4(point,1.);
   }`;
  // Dark porcelain plates, burnished edges and a hot visor distinguish
@@ -3836,6 +3919,39 @@ function infectedModels(buffer,scene,group,count){
    vec3 L=sun;
    float lit=max(dot(N,L),0.),fres=pow(1.-max(dot(N,V),0.),3.);
    float gloss=max(0.,dot(N,normalize(L+V)));
+   if(tag>.5){
+    // Dark woven horsehair, a glossier lacquered binding and silk ties.
+    float binding=1.-step(.49,abs(tag-2.));
+    float cord=step(3.5,tag);
+    float rim=pow(1.-clamp(dot(N,V),0.,1.),3.);
+    vec3 ink=vec3(.058,.061,.075)+vec3(.065,.071,.082)*max(0.,N.y);
+    ink*=.78+.63*lit-.33*binding;
+    vec2 p=rest.xz+vec2(0.,.018);
+    // Warp and weft in bind space. At ordinary combat distances the
+    // sub-pixel weave fades to a single tone instead of shimmering.
+    #ifndef SIMPLE_GAT
+     if(binding+cord<.5&&distance(cameraPosition,point)<4.){
+      float radius=length(p);
+      float height=rest.y-1.778-.141*p.y;
+      float angle=atan(p.x,p.y+.000001);
+      vec2 thread=tag<1.5||height>.16?vec2(radius*2050.,angle*156.):vec2(height*1700.,angle*118.);
+      vec2 aa=1.-smoothstep(vec2(.65),vec2(3.1),fwidth(thread));
+      float weave=dot(cos(thread),aa);
+      ink+=(.011*weave+.006*cos(angle*32.))*(1.-smoothstep(1.6,4.,distance(cameraPosition,point)));
+     }
+    #endif
+    float shine=pow(gloss,24.)*(.078+.21*binding);
+    vec3 col=ink+vec3(.82,.79,.75)*shine+vec3(.087,.098,.119)*rim;
+    col+=vec3(.10,.07,.038)*cord*pow(gloss,8.);
+    if(tag<1.5){
+     float outer=smoothstep(.257,.260,length(p));
+     col=mix(col,col*.51+vec3(.019,.022,.028),outer);
+    }
+    col*=.69+.31*sunlight(point,N);
+    col+=vec3(.45,.19,.063)*flash;
+    gl_FragColor=vec4(haze(col,point),1.-veil*(.94-.16*rim));
+    return;
+   }
    float head=step(1.57,rest.y)*step(abs(rest.x),.105);
    float y=rest.y;
    float band=step(.196,abs(rest.x))*step(.27,abs(rest.x))*step(abs(rest.x),.344);
@@ -3857,6 +3973,7 @@ function infectedModels(buffer,scene,group,count){
  // Project the animated limbs along the same sun as Quinn. Every contact
  // and shadow capsule goes into a single small dynamic batch, without
  // redrawing enemies into an extra shadow map.
+ // Each agent can cast one contact, two feet, the limbs and the brim.
  const shadowGeo=new T.BufferGeometry(),size4=count*17*4;
  const xyzShadow=new T.BufferAttribute(new Float32Array(size4*3),3).setUsage(T.DynamicDrawUsage);
  const capsule=new T.BufferAttribute(new Float32Array(size4*4),4).setUsage(T.DynamicDrawUsage);
@@ -3877,7 +3994,7 @@ function infectedModels(buffer,scene,group,count){
  function shadows(agents){
   cursor=0;
   for(const a of agents)if(a.live&&a.distance<34){
-   const {targets,skull}=a.model;
+   const {targets,skull,brim}=a.model;
    const slope=a.level?(scene.paths.rise(a.level,a.x+.14,a.z)-scene.paths.rise(a.level,a.x-.14,a.z))/.28:0;
    function patch(A,B,r,amount,project){
     const y=project?Math.max(0,A.y-a.y):0,Y=project?Math.max(0,B.y-a.y):0;
@@ -3895,7 +4012,8 @@ function infectedModels(buffer,scene,group,count){
     for(const k of [16,20])patch(targets[k],targets[k+1],.146,.24,false)
    }
    if(a.level||Math.abs(a.z)<6||scene.weak&&a.distance>15)continue;
-   for(const [i,j,r] of limbs)patch(targets[i],j===5?skull:targets[j],r,.28,true)
+   for(const [i,j,r] of limbs)patch(targets[i],j===5?skull:targets[j],r,.28,true);
+   patch(brim,brim,.288,.235,true)
   }
   shadow.visible=!!cursor;shadowGeo.setDrawRange(0,cursor/4*6);
   if(cursor)xyzShadow.needsUpdate=capsule.needsUpdate=true
@@ -3923,13 +4041,15 @@ function infectedModels(buffer,scene,group,count){
  }
  function create(id){
   const palette=new Float32Array(bones*16);
-  const uniforms={...scene.uniforms,palette:{value:palette},tint:{value:V()},flash:{value:0},fade:{value:0},living:{value:1},veil:{value:0}};
-  const mat=new T.ShaderMaterial({vertexShader,fragmentShader,uniforms});
+  const hatTurn=new T.Vector2(1,0);
+  const uniforms={...scene.uniforms,hatTurn:{value:hatTurn},palette:{value:palette},tint:{value:V()},flash:{value:0},fade:{value:0},living:{value:1},veil:{value:0}};
+  const mat=new T.ShaderMaterial({vertexShader,fragmentShader,uniforms,
+   defines:scene.weak?{SIMPLE_GAT:1}:{},extensions:{derivatives:!scene.weak}});
   const body=new T.Mesh(geo,mat);
   body.name='Infected '+id;
   group.add(body);
   const rotations=bind.map(Q),q=bind.map(Q),xyz=bind.map(V),pelvis=V(),targets=bind.map(V);
-  const skull=V(),chest=V();
+  const skull=V(),chest=V(),brim=V();
   let lastClip='',lag=0;
   function hide(){body.visible=false;lastClip='';lag=0}
   function obscure(weight){
@@ -3979,10 +4099,18 @@ function infectedModels(buffer,scene,group,count){
     targets[j].copy(xyz[j]).applyMatrix4(body.matrixWorld)
    }
    skull.set(0,.047,.036).applyQuaternion(rotations[5]).add(xyz[5]).applyMatrix4(body.matrixWorld);
+   // Carry the angle continuously across the paired fall and landing.
+   let lift=0;
+   if(a.clip==='pairBite')lift=Math.max(0,Math.min(1,a.time/.39,(duration-a.time)/.32));
+   if(a.clip==='pairFall')lift=Math.min(1,a.time/.39);
+   if(a.clip==='pairGround')lift=1;
+   const angle=.62*lift*lift*(3-2*lift);
+   hatTurn.set(Math.cos(angle),Math.sin(angle));
+   brim.set(0,1.712+.066*hatTurn.x,-.018-.066*hatTurn.y).sub(bind[5]).applyQuaternion(rotations[5]).add(xyz[5]).applyMatrix4(body.matrixWorld);
    chest.copy(targets[2]).lerp(targets[3],.7);
    lastClip=a.clip;lag=0
   }
-  return {body,pose,hide,obscure,targets,skull,chest,tint:uniforms.tint.value,dispose(){mat.dispose();group.remove(body)}}
+  return {body,pose,hide,obscure,targets,skull,chest,brim,tint:uniforms.tint.value,dispose(){mat.dispose();group.remove(body)}}
  }
  const pool=Array.from({length:count},(_,i)=>create(i));
  return {pool,shadows,samples,human:h.human,grip:h.grip,duration:key=>clips[key][1],dispose(){for(const m of pool)m.dispose();group.remove(shadow);geo.dispose();shadowGeo.dispose();shadowMat.dispose()}}
